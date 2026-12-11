@@ -205,6 +205,9 @@ Route::prefix('v1')->group(function () {
 		// Route pour afficher les entreprises d'assurance
         Route::get('/get-entreprises-assurances', [EntrepriseAssuranceController::class, 'index']);
 
+        // Route pour afficher la liste des huiles (champ « Huile » de l'alerte vidange)
+        Route::get('/get-huiles', [AlertController::class, 'indexHuiles']);
+
         // Route pour ajouter une alert
         Route::post('/store-alert', [AlertController::class, 'store']);
 

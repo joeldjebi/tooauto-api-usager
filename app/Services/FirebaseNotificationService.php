@@ -109,19 +109,27 @@ class FirebaseNotificationService
         $tokens = $users->pluck('fcm_token')->toArray();
 
         try {
-            $notification = Notification::create($title, $body);
-
-            $message = CloudMessage::new()
-                ->withNotification($notification)
-                ->withData($data);
-
-            $this->messaging->sendMulticast($message, $tokens);
+            $this->sendMulticastByBatches($title, $body, $data, $tokens);
 
             Log::info('Notifications FCM envoyées avec succès à ' . count($tokens) . ' utilisateurs');
             return true;
         } catch (\Exception $e) {
             Log::error('Erreur envoi notification FCM multiple: ' . $e->getMessage());
             return false;
+        }
+    }
+
+    /**
+     * Firebase refuse plus de 500 tokens par envoi multicast : on envoie par lots.
+     */
+    private function sendMulticastByBatches($title, $body, array $data, array $tokens): void
+    {
+        $message = CloudMessage::new()
+            ->withNotification(Notification::create($title, $body))
+            ->withData($data);
+
+        foreach (array_chunk(array_values(array_unique($tokens)), 500) as $batch) {
+            $this->messaging->sendMulticast($message, $batch);
         }
     }
 
@@ -145,13 +153,7 @@ class FirebaseNotificationService
         $tokens = $users->pluck('fcm_token')->toArray();
 
         try {
-            $notification = Notification::create($title, $body);
-
-            $message = CloudMessage::new()
-                ->withNotification($notification)
-                ->withData($data);
-
-            $this->messaging->sendMulticast($message, $tokens);
+            $this->sendMulticastByBatches($title, $body, $data, $tokens);
 
             Log::info('Notifications FCM envoyées avec succès à tous les utilisateurs (' . count($tokens) . ')');
             return true;

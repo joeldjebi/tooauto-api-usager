@@ -179,8 +179,8 @@ class VehiculeController extends Controller
         $validator = Validator::make($request->all(), [
             'matricule' => 'required|string|unique:vehicules',
             'carte_grise' => 'required|string|unique:vehicules',
-            'photos' => 'required|array|size:4', // Vérifie que 4 fichiers sont fournis
-            'photos.*' => 'file|image|max:25048', // Chaque fichier doit être une image de max 2 MB
+            'photos' => 'nullable|array|max:4', // USR-05 : photos facultatives, 4 au maximum
+            'photos.*' => 'file|image|max:25048',
             'type_de_vehicule_id' => 'required|exists:type_de_vehicules,id',
             'marque_id' => 'required|exists:marques,id',
             'type_de_carburant_id' => 'required|exists:type_de_carburants,id',
@@ -233,10 +233,10 @@ class VehiculeController extends Controller
                 $vehicule->gestionnaire_de_flotte_id = $user->gestionnaire_de_flotte_id;
             }
 
-            // Sauvegarde des photos
-            if ($request->hasFile('photos')) {
-                $photosPaths = [];
+            // Sauvegarde des photos (facultatives : liste vide si aucune photo)
+            $photosPaths = [];
 
+            if ($request->hasFile('photos')) {
                 foreach ($request->file('photos') as $photo) {
                     $photosPaths[] = $this->wasabiService->uploadFile(
                         $photo,
@@ -244,10 +244,10 @@ class VehiculeController extends Controller
                         'vehicule'
                     );
                 }
-
-                // Liaison des chemins des photos avec le véhicule (stocké en JSON)
-                $vehicule->photos = json_encode($photosPaths);
             }
+
+            // Liaison des chemins des photos avec le véhicule (stocké en JSON)
+            $vehicule->photos = json_encode($photosPaths);
 
             $vehicule->save();
 
@@ -286,7 +286,7 @@ class VehiculeController extends Controller
         $validator = Validator::make($request->all(), [
             'matricule' => 'sometimes|string|unique:vehicules,matricule,' . $id,
             'carte_grise' => 'sometimes|string|unique:vehicules,carte_grise,' . $id,
-            'photos' => 'sometimes|array|size:4', // Facultatif mais doit contenir exactement 4 fichiers si présent
+            'photos' => 'sometimes|array|max:4', // Facultatif, 4 fichiers au maximum
             'photos.*' => 'file|image|max:2048',
             'type_de_vehicule_id' => 'sometimes|exists:type_de_vehicules,id',
             'marque_id' => 'sometimes|exists:marques,id',
@@ -350,7 +350,7 @@ class VehiculeController extends Controller
             if ($request->hasFile('photos')) {
                 // Supprimer les anciennes photos
                 if ($vehicule->photos) {
-                    foreach (json_decode($vehicule->photos, true) as $photo) {
+                    foreach (json_decode($vehicule->photos, true) ?: [] as $photo) {
                         if (!empty($photo)) {
                             $this->wasabiService->deleteFile($photo);
                         }
