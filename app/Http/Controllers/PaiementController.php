@@ -102,8 +102,7 @@ class PaiementController extends Controller
 				DB::beginTransaction();
 
 				try {
-					$dateDebut = now();
-					$dateFin = now()->addMonths((int) $forfait->duree);
+					[$dateDebut, $dateFin] = $this->periodeAchat((int) $request->user_id, $forfait);
 
 					$abonnement = AbonnementUsager::create([
 						'user_id' => $request->user_id,
@@ -261,84 +260,13 @@ class PaiementController extends Controller
 
 	public function storeAbonnementGratuit(Request $request)
 	{
-		// Validation
-		$data = $request->validate([
-			'user_id'    => 'required|exists:users,id',
-			'forfait_id' => 'required|exists:forfait_usagers,id',
-		]);
-
-		try {
-			// Récupérer le forfait
-			$forfait = Forfait_usager::findOrFail($data['forfait_id']);
-			// Vérifier que le forfait est bien gratuit
-			if (strtolower(trim($forfait->libelle)) !== 'freemium') {
-				return response()->json([
-					'status'  => 'error',
-					'message' => 'Ce forfait n’est pas gratuit (FREEMIUM)',
-				], 400);
-			}
-
-			// Vérifier si l’utilisateur a déjà bénéficié d’un abonnement gratuit
-			$aDejaUnGratuit = AbonnementUsager::where('user_id', $data['user_id'])
-				->where('is_free', 1)
-				->exists();
-
-			if ($aDejaUnGratuit) {
-				return response()->json([
-					'status'  => 'error',
-					'message' => 'Vous avez déjà utilisé votre abonnement gratuit',
-				], 400);
-			}
-
-			// Vérifier s’il existe un abonnement actif
-			$abonnementActif = AbonnementUsager::where('user_id', $data['user_id'])
-				->where('statut', 1)
-				->where('date_fin', '>', now())
-				->exists();
-
-			if ($abonnementActif) {
-				return response()->json([
-					'status'  => 'error',
-					'message' => 'L’utilisateur a déjà un abonnement actif',
-				], 400);
-			}
-
-			// Dates
-			$dateDebut = now();
-			$dateFin   = now()->addMonths((int) $forfait->duree);
-
-			// Création de l’abonnement
-			$abonnement = AbonnementUsager::create([
-				'user_id'    => $data['user_id'],
-				'forfait_id' => $forfait->id,
-				'date_debut' => $dateDebut,
-				'date_fin'   => $dateFin,
-				'statut'     => 1,
-				'is_free'    => 1,
-			]);
-
-			$this->reductionCardService->assignCardsToSubscription($abonnement);
-
-			return response()->json([
-				'status'  => 'success',
-				'message' => 'Abonnement gratuit enregistré avec succès',
-				'data'    => [
-					'abonnement' => $abonnement,
-					'date_debut' => $dateDebut->toDateString(),
-					'date_fin'   => $dateFin->toDateString(),
-				],
-			], 201);
-
-		} catch (\Throwable $e) {
-			return response()->json([
-				'status'  => 'error',
-				'message' => 'Erreur lors de l’enregistrement de l’abonnement',
-				'error'   => $e->getMessage(),
-			], 500);
-		}
+		// L'offre gratuite (FREEMIUM) n'existe plus : seule la carte de réduction payante est proposée.
+		// La route est conservée pour les anciennes versions de l'application.
+		return response()->json([
+			'status'  => 'error',
+			'message' => "L'offre gratuite n'est plus disponible. Vous pouvez utiliser l'application sans abonnement ou acheter une carte de réduction.",
+		], 410);
 	}
-
-
 
 	public function verifierStatutPaiementApi(Request $request): JsonResponse
 	{
@@ -400,8 +328,7 @@ class PaiementController extends Controller
 				DB::beginTransaction();
 
 				try {
-					$dateDebut = now();
-					$dateFin = now()->addMonths((int) $forfait->duree);
+					[$dateDebut, $dateFin] = $this->periodeAchat((int) $userId, $forfait);
 
 					$abonnement = AbonnementUsager::create([
 						'user_id' => $userId,
@@ -597,8 +524,7 @@ class PaiementController extends Controller
 
 		try {
 			$forfait = Forfait_usager::findOrFail($paiement->forfait_id);
-			$dateDebut = now();
-			$dateFin = now()->addMonths((int) $forfait->duree);
+			[$dateDebut, $dateFin] = $this->periodeAchat((int) $paiement->user_id, $forfait);
 
 			$abonnement = AbonnementUsager::create([
 				'user_id' => $paiement->user_id,
@@ -731,11 +657,13 @@ class PaiementController extends Controller
 				\DB::beginTransaction();
 				try {
 					// Création de l'abonnement
+					[$dateDebut, $dateFin] = $this->periodeAchat((int) $userId, $forfait);
+
 					$abonnement = new AbonnementUsager();
 					$abonnement->user_id = $userId;
 					$abonnement->forfait_id = $forfaitId;
-					$abonnement->date_debut = now();
-					$abonnement->date_fin = now()->addMonths((int) $forfait->duree);
+					$abonnement->date_debut = $dateDebut;
+					$abonnement->date_fin = $dateFin;
 					$abonnement->statut = 1;
 					$abonnement->is_free = 0;
 					$abonnement->save();
@@ -743,8 +671,8 @@ class PaiementController extends Controller
 					// Mise à jour du paiement
 					$paiement->update([
 						'statut' => 'success',
-						'date_debut' => now(),
-						'date_fin' => now()->addMonths((int) $forfait->duree),
+						'date_debut' => $dateDebut,
+						'date_fin' => $dateFin,
 						'reponse_api' => $result
 					]);
 
@@ -823,6 +751,29 @@ class PaiementController extends Controller
             ]);
         }
     }
+
+	/**
+	 * Période de validité d'un achat de carte.
+	 * Si l'usager a encore une carte valide, le nouvel achat prolonge à partir de sa date de fin
+	 * (aucun jour perdu) ; sinon la validité démarre maintenant.
+	 *
+	 * @return array{0: \Carbon\Carbon, 1: \Carbon\Carbon}
+	 */
+	private function periodeAchat(int $userId, Forfait_usager $forfait): array
+	{
+		$dernierAchat = AbonnementUsager::where('user_id', $userId)
+			->where('statut', 1)
+			->whereDate('date_fin', '>=', now()->toDateString())
+			->orderByDesc('date_fin')
+			->lockForUpdate()
+			->first();
+
+		$dateDebut = $dernierAchat && $dernierAchat->date_fin->gt(now())
+			? $dernierAchat->date_fin->copy()
+			: now();
+
+		return [$dateDebut, $dateDebut->copy()->addMonths((int) $forfait->duree)];
+	}
 
 	private function formatPromoQuote(array $quote): ?array
 	{

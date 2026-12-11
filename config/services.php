@@ -49,11 +49,6 @@ return [
         'callback_token' => env('FINEOPAY_CALLBACK_TOKEN'),
     ],
 
-    'register_auto_abonnement' => [
-        'enabled' => env('REGISTER_AUTO_ABONNEMENT', false),
-        'forfait' => env('REGISTER_AUTO_ABONNEMENT_FORFAIT', 'FREEMIUM'),
-    ],
-
     'assistant' => [
         'provider' => env('AI_PROVIDER', 'anthropic'),
         'enabled' => env('AI_ASSISTANT_ENABLED', true),

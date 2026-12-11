@@ -37,6 +37,24 @@ class ReductionCardService
                 continue;
             }
 
+            // Une seule carte par usager, valable partout : si une carte de ce type est encore valide,
+            // le rachat la prolonge (même code, même QR) au lieu d'en créer une seconde.
+            $carteEnCours = UserReductionCard::where('user_id', $abonnement->user_id)
+                ->where('reduction_card_id', $card->id)
+                ->where('statut', 1)
+                ->whereDate('date_fin', '>=', Carbon::today())
+                ->orderByDesc('date_fin')
+                ->first();
+
+            if ($carteEnCours) {
+                if ($abonnement->date_fin && $abonnement->date_fin->gt($carteEnCours->date_fin)) {
+                    $carteEnCours->date_fin = $abonnement->date_fin;
+                    $carteEnCours->save();
+                }
+
+                continue;
+            }
+
             UserReductionCard::create([
                 'reduction_card_id' => $card->id,
                 'user_id' => $abonnement->user_id,

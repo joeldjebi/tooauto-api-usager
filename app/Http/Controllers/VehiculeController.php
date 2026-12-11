@@ -11,7 +11,6 @@ use App\Models\Type_de_carburant;
 use App\Models\Vehicule_concessionnaire;
 use App\Models\Concessionnaire;
 use App\Models\Marque;
-use App\Models\AbonnementUsager;
 use App\Models\VehiculeDeletion;
 use Validator;
 use Tymon\JWTAuth\Facades\JWTAuth;
@@ -203,15 +202,6 @@ class VehiculeController extends Controller
                 'success' => false,
                 'message' => 'Utilisateur introuvable',
             ], 404);
-        }
-
-        $quotaCheck = $this->checkVehicleQuota($user);
-        if (!$quotaCheck['allowed']) {
-            return response()->json([
-                'success' => false,
-                'message' => $quotaCheck['message'],
-                'quota' => $quotaCheck['quota'],
-            ], $quotaCheck['status']);
         }
 
         DB::beginTransaction();
@@ -632,105 +622,12 @@ class VehiculeController extends Controller
         ];
     }
 
-    private function checkVehicleQuota($user)
-    {
-        $abonnement = AbonnementUsager::where('user_id', $user->id)
-            ->where('statut', 1)
-            ->with('forfait')
-            ->latest()
-            ->first();
-
-        if (!$abonnement || !$abonnement->forfait) {
-            return [
-                'allowed' => false,
-                'status' => 403,
-                'message' => "Aucun abonnement actif trouvé. Vous ne pouvez pas enregistrer de véhicule.",
-                'quota' => null,
-            ];
-        }
-
-        if ($abonnement->date_fin && $abonnement->date_fin->isPast()) {
-            return [
-                'allowed' => false,
-                'status' => 403,
-                'message' => "Votre abonnement est expiré. Vous ne pouvez pas enregistrer de véhicule.",
-                'quota' => null,
-            ];
-        }
-
-        $maxVehicules = (int) ($abonnement->forfait->nombre_vehicule ?? 0);
-        $vehiculesEnregistres = Vehicule::where('user_id', $user->id)->count();
-
-        if ($vehiculesEnregistres >= $maxVehicules) {
-            return [
-                'allowed' => false,
-                'status' => 403,
-                'message' => "Vous avez atteint le nombre maximum de véhicules autorisé par votre forfait.",
-                'quota' => [
-                    'maximum' => $maxVehicules,
-                    'utilise' => $vehiculesEnregistres,
-                    'restant' => 0,
-                    'forfait_id' => $abonnement->forfait->id,
-                    'forfait' => $abonnement->forfait->libelle,
-                ],
-            ];
-        }
-
-        return [
-            'allowed' => true,
-            'status' => 200,
-            'message' => null,
-            'quota' => [
-                'maximum' => $maxVehicules,
-                'utilise' => $vehiculesEnregistres,
-                'restant' => $maxVehicules - $vehiculesEnregistres,
-                'forfait_id' => $abonnement->forfait->id,
-                'forfait' => $abonnement->forfait->libelle,
-            ],
-        ];
-    }
-
+    /**
+     * La suppression n'est plus liée à un abonnement : seule la règle
+     * « une suppression tous les 6 mois » s'applique.
+     */
     private function checkVehicleDeletionAllowed($user)
     {
-        $abonnement = AbonnementUsager::where('user_id', $user->id)
-            ->where('statut', 1)
-            ->with('forfait')
-            ->latest()
-            ->first();
-
-        if (!$abonnement || !$abonnement->forfait) {
-            return [
-                'allowed' => false,
-                'status' => 403,
-                'message' => "Aucun abonnement actif trouvé. Vous ne pouvez pas supprimer de véhicule.",
-                'data' => null,
-            ];
-        }
-
-        if ($abonnement->date_fin && $abonnement->date_fin->isPast()) {
-            return [
-                'allowed' => false,
-                'status' => 403,
-                'message' => "Votre abonnement est expiré. Vous ne pouvez pas supprimer de véhicule.",
-                'data' => null,
-            ];
-        }
-
-        $forfait = $abonnement->forfait;
-        $isFreemium = (int) $forfait->id === 1 || strtoupper((string) $forfait->libelle) === 'FREEMIUM';
-
-        if ($isFreemium) {
-            return [
-                'allowed' => false,
-                'status' => 403,
-                'message' => "La suppression de véhicule n'est pas disponible avec le forfait FREEMIUM.",
-                'data' => [
-                    'forfait_id' => $forfait->id,
-                    'forfait' => $forfait->libelle,
-                ],
-            ];
-        }
-
         $lastDeletion = VehiculeDeletion::where('user_id', $user->id)
             ->orderByDesc('deleted_at')
             ->first();
@@ -753,10 +650,7 @@ class VehiculeController extends Controller
             'allowed' => true,
             'status' => 200,
             'message' => null,
-            'data' => [
-                'forfait_id' => $forfait->id,
-                'forfait' => $forfait->libelle,
-            ],
+            'data' => null,
         ];
     }
 
