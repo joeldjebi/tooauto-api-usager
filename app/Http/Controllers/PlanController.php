@@ -41,7 +41,11 @@ class PlanController extends Controller
      */
 	public function apiForfaitsAvecAvantages()
 	{
-		$forfaits = ForfaitUsager::with('avantageUsager')->get();
+		// Seules les cartes de réduction payantes sont proposées : l'offre gratuite FREEMIUM est retirée.
+		$forfaits = ForfaitUsager::with('avantageUsager')
+			->where('prix', '>', 0)
+			->whereRaw('UPPER(TRIM(libelle)) <> ?', ['FREEMIUM'])
+			->get();
 
 		$forfaits = $forfaits->map(function($forfait) {
 			$data = $forfait->toArray();
@@ -87,8 +91,6 @@ class PlanController extends Controller
 			->first();
 
 		$forfait = $abonnement ? $abonnement->forfait : null;
-		$abonnementExpire = $abonnement && $abonnement->date_fin && $abonnement->date_fin->isPast();
-		$abonnementActif = $abonnement && $forfait && !$abonnementExpire;
 		$forfaitCategorieIds = $forfait ? $forfait->categorieServices->pluck('id')->map(function ($id) {
 			return (int) $id;
 		})->toArray() : [];
@@ -102,13 +104,7 @@ class PlanController extends Controller
             ->orderBy('order_by')
             ->orderBy('id')
             ->get()
-			->filter(function ($categorie) use ($abonnementActif, $abonnementExpire, $forfaitCategorieIds) {
-				$categorieDansForfait = in_array((int) $categorie->id, $forfaitCategorieIds, true);
-
-				return $categorie->visible_par_defaut
-					|| ($abonnementActif && $categorieDansForfait)
-					|| ($abonnementExpire && $categorie->accessible_abonnement_expire);
-			})
+			// Plus de restriction par abonnement : toutes les catégories actives sont visibles.
 			->when($request->filled('categorie_service_id'), function ($categories) use ($request) {
 				return $categories->where('id', (int) $request->categorie_service_id);
 			})
@@ -123,11 +119,11 @@ class PlanController extends Controller
 				});
 			})
 			->values()
-			->map(function ($categorie) use ($abonnementActif, $abonnementExpire, $forfaitCategorieIds) {
+			->map(function ($categorie) use ($forfaitCategorieIds) {
 				$categorieDansForfait = in_array((int) $categorie->id, $forfaitCategorieIds, true);
-				$accessible = $this->isCategorieAccessible($categorie, $abonnementActif, $abonnementExpire, $categorieDansForfait);
 
-				return $this->formatCategorieService($categorie, true, $accessible, $categorieDansForfait);
+				// Plus de restriction par abonnement : toutes les catégories sont accessibles.
+				return $this->formatCategorieService($categorie, true, true, $categorieDansForfait);
 			});
 
 		return response()->json([
@@ -149,19 +145,6 @@ class PlanController extends Controller
 			],
 			'categorie_services' => $categorieServices,
 		], 200);
-	}
-
-	private function isCategorieAccessible($categorie, $abonnementActif, $abonnementExpire, $categorieDansForfait)
-	{
-		if ($abonnementExpire && $categorie->accessible_abonnement_expire) {
-			return true;
-		}
-
-		if ($categorie->accessible_en_fonction_de_mon_abonnement_actif) {
-			return $abonnementActif && $categorieDansForfait;
-		}
-
-		return true;
 	}
 
 	private function formatAvantages($avantages)

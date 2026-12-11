@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\Alert;
+use App\Models\Huile;
 use App\Models\Contact_util;
 use App\Models\Commissariat;
 use App\Models\Prefecture;
@@ -44,6 +45,44 @@ class AlertController extends Controller
     }
 
     /**
+     * USR-06 : liste des huiles pour le champ « Huile » de l'alerte vidange.
+     */
+    public function indexHuiles()
+    {
+        $huiles = Huile::where('statut', 1)
+            ->orderBy('kilometrage')
+            ->orderBy('libelle')
+            ->get(['id', 'libelle', 'kilometrage']);
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Liste des huiles.',
+            'data' => $huiles,
+        ], 200);
+    }
+
+    /**
+     * USR-06 : prochain kilométrage = kilométrage actuel + kilométrage de l'huile.
+     * Retourne null si l'un des deux manque.
+     */
+    private function calculerProchainKilometrage($kilometrage, $huileId): ?int
+    {
+        if ($kilometrage === null || $kilometrage === '' || empty($huileId)) {
+            return null;
+        }
+
+        // Le kilométrage peut arriver sous forme de texte (« 45 000 km ») : on ne garde que les chiffres.
+        $kilometrageActuel = preg_replace('/\D/', '', (string) $kilometrage);
+        $huile = Huile::find($huileId);
+
+        if ($kilometrageActuel === '' || !$huile) {
+            return null;
+        }
+
+        return (int) $kilometrageActuel + (int) $huile->kilometrage;
+    }
+
+    /**
      * Display a listing of the resource.
      */
     public function index()
@@ -59,7 +98,7 @@ class AlertController extends Controller
 
         // Récupérer les établissements triés par ID décroissant
         $alerts = Alert::where('user_id', $user->id)
-		->with('vehicule', 'type_alert')
+		->with('vehicule', 'type_alert', 'huile:id,libelle,kilometrage')
         ->orderBy('id', 'desc')->get();
 
         // Vérifier si des établissements existent
@@ -229,6 +268,7 @@ class AlertController extends Controller
             'date_debut' => 'required|date',
             'date_fin' => 'required|date',
 			'kilometrage' => 'nullable',
+            'huile_id' => 'nullable|integer|exists:huiles,id',
         ]);
 
         if ($validator->fails()) {
@@ -257,6 +297,8 @@ class AlertController extends Controller
             $alert->date_debut = $request->date_debut;
             $alert->date_fin = $request->date_fin;
             $alert->kilometrage = $request->kilometrage;
+            $alert->huile_id = $request->huile_id;
+            $alert->prochain_kilometrage = $this->calculerProchainKilometrage($request->kilometrage, $request->huile_id);
             $alert->user_id = $user->id;
 
             if(!empty($user->gestionnaire_de_flotte_id)){
@@ -324,7 +366,8 @@ class AlertController extends Controller
             'type_alert_id' => 'required|exists:type_alerts,id',
             'date_debut' => 'required|date',
             'date_fin' => 'required|date',
-			'kilometrage' => "nullable"
+			'kilometrage' => "nullable",
+            'huile_id' => 'nullable|integer|exists:huiles,id',
         ]);
 
         if ($validator->fails()) {
@@ -363,6 +406,11 @@ class AlertController extends Controller
             $alert->date_debut = $request->date_debut;
             $alert->date_fin = $request->date_fin;
             $alert->kilometrage = $request->kilometrage;
+            // Les anciennes versions de l'app n'envoient pas huile_id : on garde alors l'huile existante.
+            if ($request->has('huile_id')) {
+                $alert->huile_id = $request->huile_id;
+            }
+            $alert->prochain_kilometrage = $this->calculerProchainKilometrage($alert->kilometrage, $alert->huile_id);
             $alert->user_id = $user->id;
 
             $alert->save();

@@ -2,9 +2,7 @@
 
 namespace App\Services\Assistant;
 
-use App\Models\AbonnementUsager;
 use App\Models\AssistantMessage;
-use App\Models\User;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -14,20 +12,7 @@ class AssistantQuotaService
 {
     public function limitFor($authenticatable, string $guard): int
     {
-        if ($guard === 'api' && $authenticatable instanceof User) {
-            $abonnement = AbonnementUsager::where('user_id', $authenticatable->id)
-                ->where('statut', 1)
-                ->with('forfait')
-                ->latest()
-                ->first();
-
-            $override = $abonnement?->forfait?->weekly_token_limit;
-
-            if ($override !== null) {
-                return (int) $override;
-            }
-        }
-
+        // Limite identique pour tous : elle ne dépend plus d'un abonnement.
         return (int) config('services.assistant.weekly_token_limit');
     }
 

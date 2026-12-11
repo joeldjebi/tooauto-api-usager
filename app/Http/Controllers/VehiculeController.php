@@ -11,7 +11,6 @@ use App\Models\Type_de_carburant;
 use App\Models\Vehicule_concessionnaire;
 use App\Models\Concessionnaire;
 use App\Models\Marque;
-use App\Models\AbonnementUsager;
 use App\Models\VehiculeDeletion;
 use Validator;
 use Tymon\JWTAuth\Facades\JWTAuth;
@@ -179,8 +178,8 @@ class VehiculeController extends Controller
         $validator = Validator::make($request->all(), [
             'matricule' => 'required|string|unique:vehicules',
             'carte_grise' => 'required|string|unique:vehicules',
-            'photos' => 'required|array|size:4', // Vérifie que 4 fichiers sont fournis
-            'photos.*' => 'file|image|max:25048', // Chaque fichier doit être une image de max 2 MB
+            'photos' => 'nullable|array|max:4', // USR-05 : photos facultatives, 4 au maximum
+            'photos.*' => 'file|image|max:25048',
             'type_de_vehicule_id' => 'required|exists:type_de_vehicules,id',
             'marque_id' => 'required|exists:marques,id',
             'type_de_carburant_id' => 'required|exists:type_de_carburants,id',
@@ -205,15 +204,6 @@ class VehiculeController extends Controller
             ], 404);
         }
 
-        $quotaCheck = $this->checkVehicleQuota($user);
-        if (!$quotaCheck['allowed']) {
-            return response()->json([
-                'success' => false,
-                'message' => $quotaCheck['message'],
-                'quota' => $quotaCheck['quota'],
-            ], $quotaCheck['status']);
-        }
-
         DB::beginTransaction();
         try {
             // Création du véhicule
@@ -233,10 +223,10 @@ class VehiculeController extends Controller
                 $vehicule->gestionnaire_de_flotte_id = $user->gestionnaire_de_flotte_id;
             }
 
-            // Sauvegarde des photos
-            if ($request->hasFile('photos')) {
-                $photosPaths = [];
+            // Sauvegarde des photos (facultatives : liste vide si aucune photo)
+            $photosPaths = [];
 
+            if ($request->hasFile('photos')) {
                 foreach ($request->file('photos') as $photo) {
                     $photosPaths[] = $this->wasabiService->uploadFile(
                         $photo,
@@ -244,10 +234,10 @@ class VehiculeController extends Controller
                         'vehicule'
                     );
                 }
-
-                // Liaison des chemins des photos avec le véhicule (stocké en JSON)
-                $vehicule->photos = json_encode($photosPaths);
             }
+
+            // Liaison des chemins des photos avec le véhicule (stocké en JSON)
+            $vehicule->photos = json_encode($photosPaths);
 
             $vehicule->save();
 
@@ -286,7 +276,7 @@ class VehiculeController extends Controller
         $validator = Validator::make($request->all(), [
             'matricule' => 'sometimes|string|unique:vehicules,matricule,' . $id,
             'carte_grise' => 'sometimes|string|unique:vehicules,carte_grise,' . $id,
-            'photos' => 'sometimes|array|size:4', // Facultatif mais doit contenir exactement 4 fichiers si présent
+            'photos' => 'sometimes|array|max:4', // Facultatif, 4 fichiers au maximum
             'photos.*' => 'file|image|max:2048',
             'type_de_vehicule_id' => 'sometimes|exists:type_de_vehicules,id',
             'marque_id' => 'sometimes|exists:marques,id',
@@ -350,7 +340,7 @@ class VehiculeController extends Controller
             if ($request->hasFile('photos')) {
                 // Supprimer les anciennes photos
                 if ($vehicule->photos) {
-                    foreach (json_decode($vehicule->photos, true) as $photo) {
+                    foreach (json_decode($vehicule->photos, true) ?: [] as $photo) {
                         if (!empty($photo)) {
                             $this->wasabiService->deleteFile($photo);
                         }
@@ -632,105 +622,12 @@ class VehiculeController extends Controller
         ];
     }
 
-    private function checkVehicleQuota($user)
-    {
-        $abonnement = AbonnementUsager::where('user_id', $user->id)
-            ->where('statut', 1)
-            ->with('forfait')
-            ->latest()
-            ->first();
-
-        if (!$abonnement || !$abonnement->forfait) {
-            return [
-                'allowed' => false,
-                'status' => 403,
-                'message' => "Aucun abonnement actif trouvé. Vous ne pouvez pas enregistrer de véhicule.",
-                'quota' => null,
-            ];
-        }
-
-        if ($abonnement->date_fin && $abonnement->date_fin->isPast()) {
-            return [
-                'allowed' => false,
-                'status' => 403,
-                'message' => "Votre abonnement est expiré. Vous ne pouvez pas enregistrer de véhicule.",
-                'quota' => null,
-            ];
-        }
-
-        $maxVehicules = (int) ($abonnement->forfait->nombre_vehicule ?? 0);
-        $vehiculesEnregistres = Vehicule::where('user_id', $user->id)->count();
-
-        if ($vehiculesEnregistres >= $maxVehicules) {
-            return [
-                'allowed' => false,
-                'status' => 403,
-                'message' => "Vous avez atteint le nombre maximum de véhicules autorisé par votre forfait.",
-                'quota' => [
-                    'maximum' => $maxVehicules,
-                    'utilise' => $vehiculesEnregistres,
-                    'restant' => 0,
-                    'forfait_id' => $abonnement->forfait->id,
-                    'forfait' => $abonnement->forfait->libelle,
-                ],
-            ];
-        }
-
-        return [
-            'allowed' => true,
-            'status' => 200,
-            'message' => null,
-            'quota' => [
-                'maximum' => $maxVehicules,
-                'utilise' => $vehiculesEnregistres,
-                'restant' => $maxVehicules - $vehiculesEnregistres,
-                'forfait_id' => $abonnement->forfait->id,
-                'forfait' => $abonnement->forfait->libelle,
-            ],
-        ];
-    }
-
+    /**
+     * La suppression n'est plus liée à un abonnement : seule la règle
+     * « une suppression tous les 6 mois » s'applique.
+     */
     private function checkVehicleDeletionAllowed($user)
     {
-        $abonnement = AbonnementUsager::where('user_id', $user->id)
-            ->where('statut', 1)
-            ->with('forfait')
-            ->latest()
-            ->first();
-
-        if (!$abonnement || !$abonnement->forfait) {
-            return [
-                'allowed' => false,
-                'status' => 403,
-                'message' => "Aucun abonnement actif trouvé. Vous ne pouvez pas supprimer de véhicule.",
-                'data' => null,
-            ];
-        }
-
-        if ($abonnement->date_fin && $abonnement->date_fin->isPast()) {
-            return [
-                'allowed' => false,
-                'status' => 403,
-                'message' => "Votre abonnement est expiré. Vous ne pouvez pas supprimer de véhicule.",
-                'data' => null,
-            ];
-        }
-
-        $forfait = $abonnement->forfait;
-        $isFreemium = (int) $forfait->id === 1 || strtoupper((string) $forfait->libelle) === 'FREEMIUM';
-
-        if ($isFreemium) {
-            return [
-                'allowed' => false,
-                'status' => 403,
-                'message' => "La suppression de véhicule n'est pas disponible avec le forfait FREEMIUM.",
-                'data' => [
-                    'forfait_id' => $forfait->id,
-                    'forfait' => $forfait->libelle,
-                ],
-            ];
-        }
-
         $lastDeletion = VehiculeDeletion::where('user_id', $user->id)
             ->orderByDesc('deleted_at')
             ->first();
@@ -753,10 +650,7 @@ class VehiculeController extends Controller
             'allowed' => true,
             'status' => 200,
             'message' => null,
-            'data' => [
-                'forfait_id' => $forfait->id,
-                'forfait' => $forfait->libelle,
-            ],
+            'data' => null,
         ];
     }
 

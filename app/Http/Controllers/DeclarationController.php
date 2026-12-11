@@ -158,7 +158,7 @@ class DeclarationController extends Controller
         $validator = Validator::make($request->all(), [
             'images' => 'nullable|array|size:4',
             'images.*' => 'file|image|max:12048',
-            'description' => 'required|string',
+            'description' => 'nullable|string',
             'date' => 'required|date',
             'lieu' => 'required|string',
             'longitude' => 'nullable|numeric',
@@ -189,7 +189,7 @@ class DeclarationController extends Controller
 
         // Création d'une nouvelle déclaration
         $declaration = new Declaration();
-        $declaration->description = $request->description;
+        $declaration->description = $request->input('description') ?? '';
         $declaration->date = $request->date;
         $declaration->lieu = $request->lieu;
         $declaration->longitude = $request->longitude;
@@ -244,7 +244,7 @@ class DeclarationController extends Controller
         $validator = Validator::make($request->all(), [
             'images' => 'nullable|array|size:4',
             'images.*' => 'file|image|max:12048',
-            'description' => 'required|string',
+            'description' => 'nullable|string',
             'date' => 'required|date',
             'lieu' => 'required|string',
             'longitude' => 'nullable|numeric',
@@ -284,7 +284,7 @@ class DeclarationController extends Controller
         }
 
         // Mise à jour des champs
-        $declaration->description = $request->description;
+        $declaration->description = $request->input('description') ?? '';
         $declaration->date = $request->date;
         $declaration->lieu = $request->lieu;
         $declaration->longitude = $request->longitude;
@@ -571,7 +571,14 @@ class DeclarationController extends Controller
             ], 404);
         }
 
-		$vehicule = Vehicule::where('matricule', $request->immatriculation)->first();
+		// Recherche tolérante : on ignore la casse, les espaces et les tirets
+		// (« ab-1234 ci » retrouve « AB 1234 CI »), sinon le propriétaire n'est jamais notifié.
+		$immatriculationNormalisee = strtoupper(preg_replace('/[\s\-]+/', '', $request->immatriculation));
+		$vehicule = Vehicule::where('matricule', $request->immatriculation)->first()
+			?? Vehicule::whereRaw(
+				"REPLACE(REPLACE(UPPER(matricule), ' ', ''), '-', '') = ?",
+				[$immatriculationNormalisee]
+			)->first();
 		if (empty($vehicule)) {
             return response()->json([
                 'success' => false,
