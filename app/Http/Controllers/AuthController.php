@@ -1051,12 +1051,73 @@ class AuthController extends Controller
      *
      * @return \Illuminate\Http\JsonResponse
      */
+    /**
+     * Ne garde que les chiffres d'un indicatif ou d'un numéro (« +225 07 58-75 » → « 2250758 »).
+     */
+    private function chiffresSeulement($valeur): string
+    {
+        return preg_replace('/\D/', '', (string) $valeur);
+    }
+
+    /**
+     * Les 9 derniers chiffres du numéro : identiques que l'app envoie « 0758754662 »,
+     * « 758754662 », « +2250758754662 » ou « 07 58 75 46 62 ».
+     */
+    private function suffixeNumero($mobile): string
+    {
+        return substr($this->chiffresSeulement($mobile), -9);
+    }
+
+    /**
+     * Recherche tolérante d'un usager : indicatif avec ou sans « + »,
+     * numéro avec ou sans 0 initial, espaces, points ou tirets.
+     */
+    private function trouverUsagerParTelephone($indicatif, $mobile): ?User
+    {
+        $indicatifChiffres = $this->chiffresSeulement($indicatif);
+        $suffixe = $this->suffixeNumero($mobile);
+
+        if ($indicatifChiffres === '' || strlen($suffixe) < 8) {
+            return null;
+        }
+
+        return User::whereRaw("REPLACE(REPLACE(indicatif, '+', ''), ' ', '') = ?", [$indicatifChiffres])
+            ->whereRaw(
+                "REPLACE(REPLACE(REPLACE(REPLACE(mobile, ' ', ''), '.', ''), '-', ''), '+', '') LIKE ?",
+                ['%' . $suffixe]
+            )
+            ->orderBy('id')
+            ->first();
+    }
+
+    /**
+     * Numéro au format international « +225XXXXXXXXXX ».
+     * Pour la Côte d'Ivoire (numéros à 10 chiffres), remet le 0 initial s'il manque.
+     */
+    private function numeroInternational($indicatif, $mobile): string
+    {
+        $indicatifChiffres = $this->chiffresSeulement($indicatif);
+        $mobileChiffres = $this->chiffresSeulement($mobile);
+
+        // Numéro déjà saisi avec l'indicatif (« 2250758754662 ») : on ne le double pas.
+        if ($indicatifChiffres !== '' && strlen($mobileChiffres) > 10
+            && str_starts_with($mobileChiffres, $indicatifChiffres)) {
+            $mobileChiffres = substr($mobileChiffres, strlen($indicatifChiffres));
+        }
+
+        if ($indicatifChiffres === '225' && strlen($mobileChiffres) === 9) {
+            $mobileChiffres = '0' . $mobileChiffres;
+        }
+
+        return '+' . $indicatifChiffres . $mobileChiffres;
+    }
+
     public function sendOtpForPasswordForget(Request $request)
     {
         // Validation des données d'entrée
         $validator = Validator::make($request->all(), [
-            'indicatif' => 'required|string',
-            'mobile' => 'required|numeric',
+            'indicatif' => 'required|string|max:10',
+            'mobile' => 'required|string|max:20',
         ]);
 
         if ($validator->fails()) {
@@ -1067,21 +1128,26 @@ class AuthController extends Controller
             ], 422);
         }
 
-        // Rechercher l'utilisateur avec l'indicatif et le numéro
-        $userNumberVerify = User::where('indicatif', $request->indicatif)
-                                ->where('mobile', $request->mobile)
-                                ->first();
+        // Rechercher l'utilisateur (format du numéro toléré)
+        $userNumberVerify = $this->trouverUsagerParTelephone($request->indicatif, $request->mobile);
 
         if (empty($userNumberVerify)) {
+            \Log::warning('Mot de passe oublié : aucun compte pour ce numéro.', [
+                'indicatif' => $request->indicatif,
+                'mobile_fin' => substr($this->chiffresSeulement($request->mobile), -4),
+            ]);
+
             return response()->json([
+                'success' => false,
                 'error' => true,
-                'message' => 'Numéro de téléphone existe, veuillez vous connecter.',
+                'message' => "Aucun compte n'est associé à ce numéro de téléphone.",
             ], 404);
         }
 
         // Générer le code de confirmation
         $confirmationCode = rand(1000, 9999);
-        $mobileWithIndicatif = $request->indicatif . $request->mobile;
+        // Le SMS part toujours vers le numéro enregistré sur le compte, au format international.
+        $mobileWithIndicatif = $this->numeroInternational($userNumberVerify->indicatif, $userNumberVerify->mobile);
 
         // Construire le message
         $message = strtoupper("Votre code de confirmation: " . $confirmationCode);
@@ -1139,9 +1205,11 @@ class AuthController extends Controller
         }
 
         // Rechercher l'OTP dans la table Verify_codes
-        $verifyCode = Verify_code::where('mobile', $request->mobile)
+        // Format du numéro toléré : comparaison sur les 9 derniers chiffres
+        $verifyCode = Verify_code::where('mobile', 'like', '%' . $this->suffixeNumero($request->mobile))
                                 ->where('code', $request->otp)
                                 ->where('statut', 0)
+                                ->orderByDesc('id')
                                 ->first();
 
         // Vérifier si l'OTP existe et a le statut 0
@@ -1180,8 +1248,8 @@ class AuthController extends Controller
         // Validation des données
         $validator = Validator::make($request->all(), [
             'otp' => 'required|numeric',
-            'indicatif' => 'required|numeric',
-            'mobile' => 'required|numeric',
+            'indicatif' => 'required|string|max:10', // « 225 » ou « +225 »
+            'mobile' => 'required|string|max:20',
             'new_password' => 'required|string|min:6',
             'confirm_password' => 'required|string|min:6|same:new_password', // Vérification directe
         ]);
@@ -1194,11 +1262,8 @@ class AuthController extends Controller
             ], 422);
         }
 
-        $indicatif = $request->indicatif;
-        $mobile = $request->mobile;
-
-        // Recherche de l'utilisateur
-        $user = User::where(['indicatif' => $indicatif, 'mobile' => $mobile])->first();
+        // Recherche de l'utilisateur (format du numéro toléré)
+        $user = $this->trouverUsagerParTelephone($request->indicatif, $request->mobile);
 
         if (!$user) {
             return response()->json([
@@ -1207,12 +1272,12 @@ class AuthController extends Controller
             ], 404); // Code HTTP 404 pour "Non trouvé"
         }
 
-        // Vérification du code de réinitialisation
-        $verifyCode = Verify_code::where([
-            'mobile' => $indicatif . $mobile,
-            'statut' => 1,
-            'code' => $request->otp,
-        ])->first();
+        // Vérification du code de réinitialisation (comparaison sur les 9 derniers chiffres)
+        $verifyCode = Verify_code::where('mobile', 'like', '%' . $this->suffixeNumero($request->mobile))
+            ->where('statut', 1)
+            ->where('code', $request->otp)
+            ->orderByDesc('id')
+            ->first();
 
         if (!$verifyCode) {
             return response()->json([
@@ -1227,8 +1292,9 @@ class AuthController extends Controller
             $user->password = bcrypt($request->new_password);
             $user->save();
 
-            // Optionnel : Invalider le code de vérification après utilisation
-            $verifyCode->statut = 0;
+            // Invalider définitivement le code : 2 = consommé.
+            // (Le remettre à 0 le rendait de nouveau valide pour verify-otp-password-forget.)
+            $verifyCode->statut = 2;
             $verifyCode->save();
 
             DB::commit();
