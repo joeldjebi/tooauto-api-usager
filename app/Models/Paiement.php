@@ -30,7 +30,15 @@ class Paiement extends Model
         'date_debut',
         'date_fin',
         'reponse_api',
+        // Véhicules supplémentaires
+        'type', // 'forfait' (défaut) ou 'vehicule_supplementaire'
+        'abonnement_usager_id',
+        'nombre_vehicules_supplementaires',
+        'montant_vehicules_supplementaires',
     ];
+
+    public const TYPE_FORFAIT = 'forfait';
+    public const TYPE_VEHICULE_SUPPLEMENTAIRE = 'vehicule_supplementaire';
 
     protected $casts = [
         'created_at' => 'datetime',
@@ -41,7 +49,14 @@ class Paiement extends Model
         'montant_reduction' => 'decimal:2',
         'montant_final' => 'decimal:2',
         'reponse_api' => 'array',
+        'nombre_vehicules_supplementaires' => 'integer',
+        'montant_vehicules_supplementaires' => 'decimal:2',
     ];
+
+    public function estVehiculeSupplementaire(): bool
+    {
+        return $this->type === self::TYPE_VEHICULE_SUPPLEMENTAIRE;
+    }
 
     // Relation avec l'utilisateur
     public function user()

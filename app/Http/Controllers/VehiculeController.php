@@ -13,6 +13,7 @@ use App\Models\Concessionnaire;
 use App\Models\Marque;
 use App\Models\AbonnementUsager;
 use App\Models\VehiculeDeletion;
+use App\Services\VehiculeSupplementaireService;
 use Validator;
 use Tymon\JWTAuth\Facades\JWTAuth;
 use Tymon\JWTAuth\Exceptions\JWTException;
@@ -658,10 +659,23 @@ class VehiculeController extends Controller
             ];
         }
 
-        $maxVehicules = (int) ($abonnement->forfait->nombre_vehicule ?? 0);
+        // Véhicules inclus dans le forfait + véhicules supplémentaires achetés sur cet abonnement.
+        $vehiculeSupplementaireService = app(VehiculeSupplementaireService::class);
+        $vehiculesSupplementaires = $vehiculeSupplementaireService->nombreActifs($abonnement);
+        $maxVehicules = (int) ($abonnement->forfait->nombre_vehicule ?? 0) + $vehiculesSupplementaires;
         $vehiculesEnregistres = Vehicule::where('user_id', $user->id)->count();
 
         if ($vehiculesEnregistres >= $maxVehicules) {
+            // Proposer l'achat d'un véhicule supplémentaire (champs en plus, ignorés par les anciennes versions de l'app).
+            try {
+                $devis = $vehiculeSupplementaireService->devis((int) $user->id);
+                $achatPossible = true;
+                $prixVehiculeSupplementaire = $devis['montant'];
+            } catch (\RuntimeException $e) {
+                $achatPossible = false;
+                $prixVehiculeSupplementaire = null;
+            }
+
             return [
                 'allowed' => false,
                 'status' => 403,
@@ -672,6 +686,9 @@ class VehiculeController extends Controller
                     'restant' => 0,
                     'forfait_id' => $abonnement->forfait->id,
                     'forfait' => $abonnement->forfait->libelle,
+                    'vehicules_supplementaires' => $vehiculesSupplementaires,
+                    'peut_acheter_vehicule_supplementaire' => $achatPossible,
+                    'prix_vehicule_supplementaire' => $prixVehiculeSupplementaire,
                 ],
             ];
         }
@@ -686,6 +703,7 @@ class VehiculeController extends Controller
                 'restant' => $maxVehicules - $vehiculesEnregistres,
                 'forfait_id' => $abonnement->forfait->id,
                 'forfait' => $abonnement->forfait->libelle,
+                'vehicules_supplementaires' => $vehiculesSupplementaires,
             ],
         ];
     }

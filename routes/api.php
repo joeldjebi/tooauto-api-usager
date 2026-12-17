@@ -19,6 +19,7 @@ use App\Http\Controllers\InfosController;
 use App\Http\Controllers\TvController;
 use App\Http\Controllers\PlanController;
 use App\Http\Controllers\PaiementController;
+use App\Http\Controllers\VehiculeSupplementaireController;
 use App\Http\Controllers\CodePromoController;
 use App\Http\Controllers\ReductionCardController;
 use App\Http\Controllers\API\UserCampaignController;
@@ -371,6 +372,10 @@ Route::prefix('v1')->group(function () {
 		Route::post('/store-paiement', [PaiementController::class, 'storePaiement']);
 		Route::post('/store-paiement-free', [PaiementController::class, 'storeAbonnementGratuit']);
 		Route::post('/paiement/check-statut', [PaiementController::class, 'checkStatutPaiement']);
+
+		// Véhicule supplémentaire (au-delà du forfait, au prorata du temps restant)
+		Route::get('/vehicule-supplementaire/devis', [VehiculeSupplementaireController::class, 'devis']);
+		Route::post('/vehicule-supplementaire/acheter', [VehiculeSupplementaireController::class, 'acheter']);
 		Route::get('/mes-cartes-reduction', [ReductionCardController::class, 'index']);
 		Route::get('/mes-cartes-fidelite', [ReductionCardController::class, 'cartesFidelite']);
 		Route::get('/historique-cartes-reduction', [ReductionCardController::class, 'historique']);

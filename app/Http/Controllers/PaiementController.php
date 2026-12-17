@@ -32,6 +32,8 @@ use Illuminate\Support\Facades\Log;
 use App\Services\FineoPayService;
 use App\Services\CodePromoService;
 use App\Services\ReductionCardService;
+use App\Services\VehiculeSupplementaireService;
+use App\Models\VehiculeSupplementaire;
 use RuntimeException;
 
 class PaiementController extends Controller
@@ -39,12 +41,18 @@ class PaiementController extends Controller
     protected FineoPayService $fineoPayService;
     protected CodePromoService $codePromoService;
     protected ReductionCardService $reductionCardService;
+    protected VehiculeSupplementaireService $vehiculeSupplementaireService;
 
-    public function __construct(FineoPayService $fineoPayService, CodePromoService $codePromoService, ReductionCardService $reductionCardService)
-    {
+    public function __construct(
+        FineoPayService $fineoPayService,
+        CodePromoService $codePromoService,
+        ReductionCardService $reductionCardService,
+        VehiculeSupplementaireService $vehiculeSupplementaireService
+    ) {
         $this->fineoPayService = $fineoPayService;
         $this->codePromoService = $codePromoService;
         $this->reductionCardService = $reductionCardService;
+        $this->vehiculeSupplementaireService = $vehiculeSupplementaireService;
     }
 
     /**
@@ -77,7 +85,15 @@ class PaiementController extends Controller
 
 			$quote = $this->codePromoService->quote($request->code_promo, $forfait, (int) $request->user_id);
 			$codePromo = $quote['code_promo'];
-			$amount = (int) round($quote['montant_final']);
+
+			// Renouvellement : les véhicules supplémentaires encore utilisés sont inclus automatiquement,
+			// au prix plein (après réduction du forfait, sans code promo).
+			$nombreVehiculesSupplementaires = $this->vehiculeSupplementaireService->nombreAInclure((int) $request->user_id, $forfait);
+			$montantVehiculesSupplementaires = $nombreVehiculesSupplementaires > 0
+				? round($nombreVehiculesSupplementaires * (float) $quote['montant_apres_reduction_forfait'], 2)
+				: 0;
+
+			$amount = (int) round($quote['montant_final'] + $montantVehiculesSupplementaires);
 			$referenceNumber = $request->referenceNumber ?: 'TOO-' . now()->format('YmdHis') . '-' . Str::upper(Str::random(6));
 
 			$paiement = Paiement::create([
@@ -92,10 +108,13 @@ class PaiementController extends Controller
 				'user_id' => $request->user_id,
 				'forfait_id' => $request->forfait_id,
 				'code_promo_id' => $codePromo ? $codePromo->id : null,
-				'montant_initial' => $quote['montant_initial'],
+				'montant_initial' => $quote['montant_initial'] + $montantVehiculesSupplementaires,
 				'montant_reduction' => $quote['montant_reduction'],
-				'montant_final' => $quote['montant_final'],
-				'statut' => 'en_attente'
+				'montant_final' => $quote['montant_final'] + $montantVehiculesSupplementaires,
+				'statut' => 'en_attente',
+				'type' => Paiement::TYPE_FORFAIT,
+				'nombre_vehicules_supplementaires' => $nombreVehiculesSupplementaires,
+				'montant_vehicules_supplementaires' => $montantVehiculesSupplementaires,
 			]);
 
 			if ($amount <= 0) {
@@ -126,6 +145,7 @@ class PaiementController extends Controller
 
 					$this->codePromoService->recordUtilisation($paiement, $abonnement);
 					$this->reductionCardService->assignCardsToSubscription($abonnement);
+					$this->vehiculeSupplementaireService->rattacher($paiement, $abonnement);
 					DB::commit();
 				} catch (\Throwable $e) {
 					DB::rollBack();
@@ -202,6 +222,10 @@ class PaiementController extends Controller
 					'checkoutLink' => $checkoutLink,
 					'syncRef' => $referenceNumber,
 					'promo' => $this->formatPromoQuote($quote),
+					'vehicules_supplementaires' => [
+						'nombre' => $nombreVehiculesSupplementaires,
+						'montant' => $montantVehiculesSupplementaires,
+					],
 					'fineopay_request' => $fineoPayRequest,
 				],
 			], 201);
@@ -365,7 +389,7 @@ class PaiementController extends Controller
 				'referenceNumber' => $reference,
 				'user_id' => $userId,
 				'forfait_id' => $forfaitId,
-			])->whereIn('statut', ['en_attente', 'failed'])->first();
+			])->where('type', Paiement::TYPE_FORFAIT)->whereIn('statut', ['en_attente', 'failed'])->first();
 
 			if (!$paiement) {
 				return response()->json([
@@ -421,6 +445,7 @@ class PaiementController extends Controller
 
 					$this->codePromoService->recordUtilisation($paiement, $abonnement);
 					$this->reductionCardService->assignCardsToSubscription($abonnement);
+					$this->vehiculeSupplementaireService->rattacher($paiement, $abonnement);
 
 					DB::commit();
 
@@ -491,7 +516,12 @@ class PaiementController extends Controller
 		}
 
 		$abonnement = null;
-		if ($paiement->statut === 'success') {
+		$vehiculeSupplementaire = null;
+
+		if ($paiement->statut === 'success' && $paiement->estVehiculeSupplementaire()) {
+			$vehiculeSupplementaire = VehiculeSupplementaire::where('paiement_id', $paiement->id)->first();
+			$abonnement = AbonnementUsager::find($paiement->abonnement_usager_id);
+		} elseif ($paiement->statut === 'success') {
 			$abonnement = AbonnementUsager::where('user_id', $paiement->user_id)
 				->where('forfait_id', $paiement->forfait_id)
 				->whereDate('date_debut', optional($paiement->date_debut)->toDateString())
@@ -501,7 +531,9 @@ class PaiementController extends Controller
 
 		$messages = [
 			'en_attente' => 'Paiement en attente de confirmation.',
-			'success' => 'Paiement confirmé. Abonnement activé.',
+			'success' => $paiement->estVehiculeSupplementaire()
+				? 'Paiement confirmé. Véhicule supplémentaire ajouté.'
+				: 'Paiement confirmé. Abonnement activé.',
 			'failed' => 'Paiement échoué.',
 		];
 
@@ -512,6 +544,7 @@ class PaiementController extends Controller
 			'data' => [
 				'paiement' => $paiement,
 				'abonnement' => $abonnement,
+				'vehicule_supplementaire' => $vehiculeSupplementaire,
 			],
 		]);
 	}
@@ -593,6 +626,11 @@ class PaiementController extends Controller
 			]);
 		}
 
+		// Achat d'un véhicule supplémentaire : pas de nouvel abonnement, on ajoute le droit au véhicule.
+		if ($paiement->estVehiculeSupplementaire()) {
+			return $this->confirmerVehiculeSupplementaire($paiement, $validated);
+		}
+
 		DB::beginTransaction();
 
 		try {
@@ -622,6 +660,8 @@ class PaiementController extends Controller
 
 			$this->codePromoService->recordUtilisation($paiement, $abonnement);
 			$this->reductionCardService->assignCardsToSubscription($abonnement);
+			// Renouvellement : véhicules supplémentaires inclus dans le prix du forfait.
+			$this->vehiculeSupplementaireService->rattacher($paiement, $abonnement);
 
 			DB::commit();
 
@@ -639,6 +679,53 @@ class PaiementController extends Controller
 			Log::error('Erreur lors du traitement du callback FineoPay.', [
 				'syncRef' => $validated['syncRef'],
 				'reference' => $validated['reference'],
+				'message' => $e->getMessage(),
+			]);
+
+			return response()->json([
+				'success' => false,
+				'message' => 'Erreur lors du traitement du callback FineoPay.',
+			], 500);
+		}
+	}
+
+	/**
+	 * Callback FineoPay réussi pour un véhicule supplémentaire.
+	 */
+	private function confirmerVehiculeSupplementaire(Paiement $paiement, array $callback): JsonResponse
+	{
+		DB::beginTransaction();
+
+		try {
+			$vehiculeSupplementaire = $this->vehiculeSupplementaireService->activer($paiement);
+
+			$paiement->forceFill([
+				'statut' => 'success',
+				'fineopay_reference' => $callback['reference'],
+				'date_debut' => $vehiculeSupplementaire->date_debut,
+				'date_fin' => $vehiculeSupplementaire->date_fin,
+				'reponse_api' => [
+					'provider' => 'fineopay',
+					'callback' => $callback,
+				],
+			])->save();
+
+			DB::commit();
+
+			return response()->json([
+				'success' => true,
+				'message' => 'Paiement FineoPay confirmé. Véhicule supplémentaire ajouté.',
+				'data' => [
+					'paiement' => $paiement,
+					'vehicule_supplementaire' => $vehiculeSupplementaire,
+				],
+			]);
+		} catch (\Throwable $e) {
+			DB::rollBack();
+
+			Log::error('Erreur lors de l\'activation d\'un véhicule supplémentaire.', [
+				'syncRef' => $callback['syncRef'] ?? null,
+				'reference' => $callback['reference'] ?? null,
 				'message' => $e->getMessage(),
 			]);
 
@@ -686,7 +773,7 @@ class PaiementController extends Controller
 				'referenceNumber' => $reference,
 				'user_id' => $userId,
 				'forfait_id' => $forfaitId,
-			])->whereIn('statut', ['en_attente', 'failed'])->first();
+			])->where('type', Paiement::TYPE_FORFAIT)->whereIn('statut', ['en_attente', 'failed'])->first();
 
 			if (!$paiement) {
 				throw new \Exception('Paiement non trouvé ou déjà traité');
@@ -750,6 +837,7 @@ class PaiementController extends Controller
 
 					$this->codePromoService->recordUtilisation($paiement, $abonnement);
 					$this->reductionCardService->assignCardsToSubscription($abonnement);
+					$this->vehiculeSupplementaireService->rattacher($paiement, $abonnement);
 
 					\DB::commit();
 
